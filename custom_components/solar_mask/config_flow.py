@@ -22,6 +22,51 @@ class SolarMaskConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
+    async def async_step_reconfigure(self, user_input: dict | None = None):
+        """Update an existing zone's horizon data and coordinates."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            mask_data = user_input[CONF_MASK_DATA].strip()
+            try:
+                parse_mask_data(mask_data)
+            except ValueError:
+                errors[CONF_MASK_DATA] = "invalid_mask"
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={
+                        CONF_MASK_DATA: mask_data,
+                        CONF_LATITUDE: user_input[CONF_LATITUDE],
+                        CONF_LONGITUDE: user_input[CONF_LONGITUDE],
+                    },
+                )
+
+        values = user_input if user_input is not None else entry.data
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_MASK_DATA, default=values[CONF_MASK_DATA]
+                ): selector.TextSelector(
+                    selector.TextSelectorConfig(multiline=True)
+                ),
+                vol.Optional(
+                    CONF_LATITUDE, default=values[CONF_LATITUDE]
+                ): cv.latitude,
+                vol.Optional(
+                    CONF_LONGITUDE, default=values[CONF_LONGITUDE]
+                ): cv.longitude,
+            }
+        )
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "mask_example": "azimuth,elevation; 0,3.5; 30,5.2"
+            },
+        )
+
     async def async_step_user(self, user_input: dict | None = None):
         """Collect zone details."""
         errors: dict[str, str] = {}

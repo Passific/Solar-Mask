@@ -10,6 +10,15 @@
           "latitude": "Latitude",
           "longitude": "Longitude"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Solar Mask zone",
+        "description": "Update the horizon data and coordinates for this zone. Example: {mask_example}.",
+        "data": {
+          "mask_data": "Horizon mask data",
+          "latitude": "Latitude",
+          "longitude": "Longitude"
+        }
       }
     },
     "error": {

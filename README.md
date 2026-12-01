@@ -93,6 +93,8 @@ azimuth,elevation
 Add the integration again to set up additional zones.
 Each zone appears as a device containing its six Solar Mask entities.
 
+To update a UI-configured zone, go to **Settings → Devices & services → Solar Mask**, open the zone's menu and select **Reconfigure**. You can change its horizon data and coordinates; the zone reloads with the new settings while keeping its name and entities.
+
 ### YAML (legacy)
 
 You can still configure zones in `configuration.yaml` if preferred:

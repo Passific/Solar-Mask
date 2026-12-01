@@ -10,6 +10,15 @@
           "latitude": "Latitude",
           "longitude": "Longitude"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigurer la zone Solar Mask",
+        "description": "Modifiez les données de l'horizon et les coordonnées de cette zone. Exemple : {mask_example}.",
+        "data": {
+          "mask_data": "Données de l'horizon",
+          "latitude": "Latitude",
+          "longitude": "Longitude"
+        }
       }
     },
     "error": {

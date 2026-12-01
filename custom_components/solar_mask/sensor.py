@@ -116,10 +116,12 @@ class _BaseSolarSensor(SensorEntity):
 
     async def async_added_to_hass(self):
         await self._async_do_update()
-        async_track_time_interval(
-            self.hass,
-            self._async_interval_update,
-            timedelta(minutes=UPDATE_INTERVAL),
+        self.async_on_remove(
+            async_track_time_interval(
+                self.hass,
+                self._async_interval_update,
+                timedelta(minutes=UPDATE_INTERVAL),
+            )
         )
 
     async def _async_interval_update(self, now=None):
