@@ -175,15 +175,23 @@ Lines beginning with `#` are treated as comments. Both space-separated and comma
 
 ### Dashboard card
 
-The [Solar Mask Card](https://github.com/38decibel/Solar-Mask-Card) is bundled with this integration and loaded automatically. You do not need to install a separate HACS repository or add a Lovelace resource. After installing Solar Mask, add a **Manual card** to your dashboard:
+The [Solar Mask Card](https://github.com/38decibel/Solar-Mask-Card) is bundled with this integration and loaded automatically. You do not need to install a separate HACS repository or add a Lovelace resource. Add **Solar Mask Card** from the dashboard card picker and select a Solar Mask zone in its visual editor. The card finds the zone's sensors automatically, even if their entity IDs have been renamed.
+
+You can also configure it as a **Manual card** using the Home Assistant device ID from the zone's device page URL:
 
 ```yaml
 type: custom:solar-mask-card
-entity: sensor.pool_solar_diagram
-sun_entity: sensor.pool_sun_effective_elevation
+device: YOUR_SOLAR_MASK_DEVICE_ID
 title: "Solar diagram — Pool"
 height: 340
+show_title: true
+show_legend: true
+show_sensors: true
 ```
+
+The three `show_*` options default to `true`. `show_sensors` controls the sunrise, current elevation and sunset row; it does not hide the sun marker on the chart.
+
+Existing cards using `entity` and `sun_entity` continue to work. In the visual editor, select a zone to switch an existing card to automatic sensor lookup; until then, its legacy entity settings remain unchanged.
 
 ### Automation — Pool pump
 

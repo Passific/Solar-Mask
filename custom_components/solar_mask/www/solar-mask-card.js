@@ -6,7 +6,6 @@
 class SolarMaskCard extends HTMLElement {
 
   setConfig(config) {
-    if (!config.entity) throw new Error('solar-mask-card: entity is required');
     this._config = config;
     if (!this.shadowRoot) {
       this.attachShadow({ mode: 'open' });
@@ -42,6 +41,7 @@ class SolarMaskCard extends HTMLElement {
             font-size: 0.95em; font-weight: 500;
             color: var(--primary-text-color);
           }
+          :host [hidden] { display: none; }
         </style>
         <ha-card>
           <div class="card-header" id="title"></div>
@@ -50,6 +50,7 @@ class SolarMaskCard extends HTMLElement {
           <div class="info-bar" id="info-bar"></div>
         </ha-card>`;
     }
+    this._render();
   }
 
   set hass(hass) {
@@ -59,24 +60,107 @@ class SolarMaskCard extends HTMLElement {
 
   getCardSize() { return 4; }
 
-  static getStubConfig() {
-    return {
-      entity: 'sensor.maison_solar_diagram',
-      sun_entity: 'sensor.maison_sun_effective_elevation'
-    };
+  static getConfigElement() {
+    return document.createElement('solar-mask-card-editor');
+  }
+
+  static getStubConfig(hass) {
+    const device = Object.values(hass?.devices || {}).find(isSolarMaskDevice);
+    return device ? { device: device.id } : {};
+  }
+
+  _requestRegistry() {
+    const hass = this._hass;
+    if (this._registryRequested &&
+        this._registrySnapshot === hass.entities &&
+        this._registryConnection === hass.connection &&
+        this._registryConnected === hass.connected) return;
+
+    this._registryRequested = true;
+    this._registrySnapshot = hass.entities;
+    this._registryConnection = hass.connection;
+    this._registryConnected = hass.connected;
+    this._registryStatus = 'loading';
+    const request = (this._registryRequest || 0) + 1;
+    this._registryRequest = request;
+    Promise.resolve()
+      .then(() => hass.callWS({ type: 'config/entity_registry/list' }))
+      .then(entries => {
+        if (!Array.isArray(entries)) throw new Error('Invalid entity registry response');
+        if (request !== this._registryRequest) return;
+        this._registryEntries = entries;
+        this._registryStatus = 'ready';
+        this._render();
+      })
+      .catch(error => {
+        if (request !== this._registryRequest) return;
+        this._registryStatus = 'error';
+        this._registryError = error instanceof Error ? error.message : String(error);
+        this._render();
+      });
+  }
+
+  _showMessage(message) {
+    const paragraph = document.createElement('p');
+    paragraph.style.color = 'var(--error-color)';
+    paragraph.textContent = message;
+    this.shadowRoot.getElementById('chart-container').replaceChildren(paragraph);
+    this.shadowRoot.getElementById('legend').replaceChildren();
+    this.shadowRoot.getElementById('info-bar').replaceChildren();
   }
 
   _render() {
+    if (!this._config || !this._hass) return;
     const cfg      = this._config;
-    const stateObj = this._hass.states[cfg.entity];
-    const sunObj   = cfg.sun_entity ? this._hass.states[cfg.sun_entity] : null;
 
-    this.shadowRoot.getElementById('title').textContent =
-      cfg.title || stateObj?.attributes?.friendly_name || 'Diagramme solaire';
+    const title = this.shadowRoot.getElementById('title');
+    const legendElement = this.shadowRoot.getElementById('legend');
+    const infoBar = this.shadowRoot.getElementById('info-bar');
+    title.hidden = cfg.show_title === false;
+    legendElement.hidden = cfg.show_legend === false;
+    infoBar.hidden = cfg.show_sensors === false;
+    title.textContent = cfg.title || 'Diagramme solaire';
+
+    let diagramEntity = cfg.entity;
+    let sunEntity = cfg.sun_entity;
+    let startEntity = cfg.entity?.replace('solar_diagram', 'sun_start');
+    let endEntity = cfg.entity?.replace('solar_diagram', 'sun_end');
+    if (cfg.device) {
+      this._requestRegistry();
+      if (this._registryStatus === 'loading') {
+        this._showMessage('Loading Solar Mask zone…');
+        return;
+      }
+      if (this._registryStatus === 'error') {
+        this._showMessage(`Unable to load entity registry: ${this._registryError}`);
+        return;
+      }
+      const entries = this._registryEntries.filter(
+        entry => entry.device_id === cfg.device && entry.platform === 'solar_mask' && !entry.disabled_by
+      );
+      const findEntity = suffix => entries.find(
+        entry => entry.entity_id?.startsWith('sensor.') &&
+          entry.unique_id?.endsWith(`_${suffix}`)
+      )?.entity_id;
+      diagramEntity = findEntity('solar_diagram');
+      sunEntity = findEntity('sun_effective_elevation');
+      startEntity = findEntity('sun_start');
+      endEntity = findEntity('sun_end');
+      if (!diagramEntity) {
+        this._showMessage('No solar diagram sensor found for this zone.');
+        return;
+      }
+    } else if (!diagramEntity) {
+      this._showMessage('Select a Solar Mask zone in the card editor.');
+      return;
+    }
+
+    const stateObj = this._hass.states[diagramEntity];
+    const sunObj = sunEntity ? this._hass.states[sunEntity] : null;
+    title.textContent = cfg.title || stateObj?.attributes?.friendly_name || 'Diagramme solaire';
 
     if (!stateObj) {
-      this.shadowRoot.getElementById('chart-container').innerHTML =
-        `<p style="color:var(--error-color)">Entité introuvable : ${cfg.entity}</p>`;
+      this._showMessage(`Entité introuvable : ${diagramEntity}`);
       return;
     }
 
@@ -208,13 +292,9 @@ class SolarMaskCard extends HTMLElement {
         </div>`;
     }
 
-    this.shadowRoot.getElementById('legend').innerHTML = legend;
+    legendElement.innerHTML = legend;
 
     // ── Info bar ───────────────────────────────────────────────────────────
-    const diagAttr  = stateObj.attributes;
-    const startVal  = this._hass.states[cfg.entity.replace('solar_diagram', 'sun_start')];
-    const endVal    = this._hass.states[cfg.entity.replace('solar_diagram', 'sun_end')];
-
     const fmtTime = (entityId) => {
       const obj = this._hass.states[entityId];
       if (!obj || ['unknown','unavailable'].includes(obj.state)) return '--:--';
@@ -232,14 +312,11 @@ class SolarMaskCard extends HTMLElement {
     const elevColor  = (effElevVal !== null && effElevVal > 0)
       ? '#FF6F00' : 'var(--secondary-text-color, #888)';
 
-    const startEntityId = cfg.entity.replace('solar_diagram', 'sun_start');
-    const endEntityId   = cfg.entity.replace('solar_diagram', 'sun_end');
-
-    this.shadowRoot.getElementById('info-bar').innerHTML = `
+    infoBar.innerHTML = `
       <div class="info-cell">
         
         <div class="info-label">Lever du soleil</div>
-        <div class="info-value">${fmtTime(startEntityId)}</div>
+        <div class="info-value">${fmtTime(startEntity)}</div>
       </div>
       <div class="info-cell">
         
@@ -249,7 +326,7 @@ class SolarMaskCard extends HTMLElement {
       <div class="info-cell">
         
         <div class="info-label">Coucher du soleil</div>
-        <div class="info-value">${fmtTime(endEntityId)}</div>
+        <div class="info-value">${fmtTime(endEntity)}</div>
       </div>`;
   }
 
@@ -269,7 +346,202 @@ class SolarMaskCard extends HTMLElement {
   }
 }
 
+function isSolarMaskDevice(device) {
+  return device.identifiers?.some(identifier => identifier[0] === 'solar_mask');
+}
+
+class SolarMaskCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { display: block; color: var(--primary-text-color); }
+        .fields { display: grid; gap: 16px; }
+        .field { display: grid; gap: 6px; }
+        .field[hidden] { display: none; }
+        select, input[type="text"], input[type="number"] {
+          box-sizing: border-box; width: 100%; padding: 10px 12px;
+          color: var(--primary-text-color);
+          background: var(--card-background-color, transparent);
+          border: 1px solid var(--divider-color, #888); border-radius: 4px;
+          font: inherit;
+        }
+        .toggle { display: flex; align-items: center; gap: 10px; }
+        input[type="checkbox"] { accent-color: var(--primary-color); }
+      </style>
+      <div class="fields">
+        <div class="field">
+          <label for="device" id="device-label"></label>
+          <select id="device"></select>
+        </div>
+        <div class="field" id="legacy-entity">
+          <label for="entity" id="entity-label"></label>
+          <select id="entity"></select>
+        </div>
+        <div class="field" id="legacy-sun_entity">
+          <label for="sun_entity" id="sun_entity-label"></label>
+          <select id="sun_entity"></select>
+        </div>
+        <div class="field">
+          <label for="title" id="title-label"></label>
+          <input id="title" type="text">
+        </div>
+        <div class="field">
+          <label for="height" id="height-label"></label>
+          <input id="height" type="number" min="1" step="1" placeholder="320">
+        </div>
+        <label class="toggle">
+          <input id="show_title" type="checkbox">
+          <span id="show_title-label"></span>
+        </label>
+        <label class="toggle">
+          <input id="show_legend" type="checkbox">
+          <span id="show_legend-label"></span>
+        </label>
+        <label class="toggle">
+          <input id="show_sensors" type="checkbox">
+          <span id="show_sensors-label"></span>
+        </label>
+      </div>`;
+    for (const name of ['device', 'entity', 'sun_entity', 'title', 'height', 'show_title', 'show_legend', 'show_sensors']) {
+      const input = this.shadowRoot.getElementById(name);
+      input.addEventListener(input.tagName === 'SELECT' || input.type === 'checkbox' ? 'change' : 'input',
+        () => this._valueChanged(name, input));
+    }
+  }
+
+  setConfig(config) {
+    this._config = { ...config };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  _render() {
+    if (!this._config) return;
+    const french = this._hass?.language?.toLowerCase().startsWith('fr');
+    const labels = french ? {
+      device: 'Zone Solar Mask',
+      entity: 'Capteur du diagramme solaire (ancien format)',
+      sun_entity: "Capteur d'élévation solaire (ancien format, facultatif)",
+      title: 'Titre', height: 'Hauteur du graphique (px)',
+      show_title: 'Afficher le titre', show_legend: 'Afficher la légende',
+      show_sensors: 'Afficher les capteurs',
+      none: 'Aucun',
+    } : {
+      device: 'Solar Mask zone',
+      entity: 'Solar diagram sensor (legacy)',
+      sun_entity: 'Sun elevation sensor (legacy, optional)',
+      title: 'Title', height: 'Chart height (px)',
+      show_title: 'Show title', show_legend: 'Show legend',
+      show_sensors: 'Show sensors',
+      none: 'None',
+    };
+    for (const name of ['device', 'entity', 'sun_entity', 'title', 'height', 'show_title', 'show_legend', 'show_sensors']) {
+      this.shadowRoot.getElementById(`${name}-label`).textContent = labels[name];
+    }
+    this._updateDeviceOptions(labels.none);
+    for (const name of ['entity', 'sun_entity']) {
+      this.shadowRoot.getElementById(`legacy-${name}`).hidden =
+        !!this._config.device || !this._config.entity;
+    }
+    for (const name of ['entity', 'sun_entity']) {
+      this._updateEntityOptions(name, labels.none);
+    }
+    for (const name of ['title', 'height']) {
+      const input = this.shadowRoot.getElementById(name);
+      const value = this._config[name] == null ? '' : String(this._config[name]);
+      if (input.value !== value) input.value = value;
+    }
+    for (const name of ['show_title', 'show_legend', 'show_sensors']) {
+      this.shadowRoot.getElementById(name).checked = this._config[name] !== false;
+    }
+  }
+
+  _updateDeviceOptions(noneLabel) {
+    const select = this.shadowRoot.getElementById('device');
+    const selected = this._config.device || '';
+    const devices = Object.values(this._hass?.devices || {}).filter(isSolarMaskDevice);
+    const options = devices.map(device => [device.id, device.name_by_user || device.name || device.id]);
+    options.sort((a, b) => a[1].localeCompare(b[1]));
+    if (selected && !options.some(([id]) => id === selected)) options.push([selected, selected]);
+    const key = JSON.stringify([selected, noneLabel, options]);
+    if (select._optionsKey === key) return;
+    select._optionsKey = key;
+    select.replaceChildren();
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = noneLabel;
+    select.appendChild(none);
+    for (const [id, label] of options) {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = label;
+      select.appendChild(option);
+    }
+    select.value = selected;
+  }
+
+  _updateEntityOptions(name, noneLabel) {
+    const select = this.shadowRoot.getElementById(name);
+    const selected = this._config[name] || '';
+    const states = this._hass?.states || {};
+    const entities = Object.keys(states).filter(id => id.startsWith('sensor.')).sort();
+    if (selected && !entities.includes(selected)) entities.push(selected);
+    const options = entities.map(id => [id, states[id]?.attributes?.friendly_name || id]);
+    const key = JSON.stringify([selected, noneLabel, options]);
+    if (select._optionsKey === key) return;
+    select._optionsKey = key;
+    select.replaceChildren();
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = noneLabel;
+    none.disabled = name === 'entity';
+    select.appendChild(none);
+    for (const [id, friendlyName] of options) {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = friendlyName === id ? id : `${friendlyName} (${id})`;
+      select.appendChild(option);
+    }
+    select.value = selected;
+  }
+
+  _valueChanged(name, input) {
+    const config = { ...this._config };
+    if (name === 'height' && !input.validity.valid) {
+      input.reportValidity();
+      return;
+    }
+    if (name === 'device' && input.value) {
+      config.device = input.value;
+      delete config.entity;
+      delete config.sun_entity;
+    } else if (input.type === 'checkbox') {
+      config[name] = input.checked;
+    } else if (name === 'height' && input.value) {
+      const height = Number(input.value);
+      if (!Number.isFinite(height) || height <= 0) return;
+      config[name] = height;
+    } else if (input.value) {
+      config[name] = input.value;
+    } else {
+      delete config[name];
+    }
+    this._config = config;
+    this._render();
+    this.dispatchEvent(new CustomEvent('config-changed', {
+      detail: { config }, bubbles: true, composed: true,
+    }));
+  }
+}
+
 customElements.define('solar-mask-card', SolarMaskCard);
+customElements.define('solar-mask-card-editor', SolarMaskCardEditor);
 window.customCards = window.customCards || [];
 window.customCards.push({
   type: 'solar-mask-card',
