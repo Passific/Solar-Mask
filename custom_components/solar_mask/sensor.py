@@ -26,16 +26,12 @@ from homeassistant.helpers.event import async_track_time_interval
 
 from .const import (
     DOMAIN,
-    CONF_NAME,
-    CONF_MASK_FILE,
-    CONF_MASK_DATA,
-    CONF_LATITUDE,
-    CONF_LONGITUDE,
     UPDATE_INTERVAL,
 )
 from .device import solar_mask_device_info
-from .solar_engine import SolarMask
+from .solar_engine import DailyForecast, SolarMask
 from .update_scheduler import SolarMaskUpdateScheduler
+from .zone import SolarMaskZone
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,37 +42,28 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
         return
 
     await _async_add_zone_entities(
-        hass, hass.data[DOMAIN].items(), async_add_entities
+        hass, hass.data[DOMAIN].values(), async_add_entities
     )
 
 
 async def async_setup_entry(hass, entry: ConfigEntry, async_add_entities):
     """Set up sensors for a UI-configured zone."""
     await _async_add_zone_entities(
-        hass, [(entry.data[CONF_NAME], entry.data)], async_add_entities
+        hass, [entry.runtime_data], async_add_entities
     )
 
 
 async def _async_add_zone_entities(hass, zones, async_add_entities):
     """Create sensor entities for the supplied zones."""
     entities = []
-    for zone_name, zone_cfg in zones:
-        mask = SolarMask(
-            mask_file=zone_cfg.get(CONF_MASK_FILE),
-            latitude=zone_cfg[CONF_LATITUDE],
-            longitude=zone_cfg[CONF_LONGITUDE],
-            name=zone_name,
-            mask_data=zone_cfg.get(CONF_MASK_DATA),
-        )
-        # Blocking file I/O → executor
-        await hass.async_add_executor_job(mask.load)
-
+    for zone in zones:
+        zone_name = zone.mask.name
         entities += [
-            EffectiveElevationSensor(hass, zone_name, mask),
-            SunStartSensor(hass, zone_name, mask),
-            SunEndSensor(hass, zone_name, mask),
-            SunDurationSensor(hass, zone_name, mask),
-            SolarDiagramSensor(hass, zone_name, mask),
+            EffectiveElevationSensor(hass, zone_name, zone),
+            SunStartSensor(hass, zone_name, zone),
+            SunEndSensor(hass, zone_name, zone),
+            SunDurationSensor(hass, zone_name, zone),
+            SolarDiagramSensor(hass, zone_name, zone),
         ]
 
     async_add_entities(entities, update_before_add=True)
@@ -103,9 +90,10 @@ class _BaseSolarSensor(SensorEntity):
     _attr_should_poll = False
     _adaptive_updates = False
 
-    def __init__(self, hass: HomeAssistant, zone_name: str, mask: SolarMask):
+    def __init__(self, hass: HomeAssistant, zone_name: str, zone: SolarMaskZone):
         self._zone_name = zone_name
-        self._mask = mask
+        self._zone = zone
+        self._mask = zone.mask
         self._hass = hass
         self._attr_device_info = solar_mask_device_info(zone_name)
 
@@ -113,7 +101,7 @@ class _BaseSolarSensor(SensorEntity):
         await self._async_do_update()
         if self._adaptive_updates:
             scheduler = SolarMaskUpdateScheduler(
-                self.hass, self._mask, self._async_interval_update
+                self.hass, self._zone, self._async_interval_update
             )
             self.async_on_remove(scheduler.cancel)
             await scheduler.async_start()
@@ -142,8 +130,8 @@ class EffectiveElevationSensor(_BaseSolarSensor):
     _attr_icon = "mdi:weather-sunny"
     _adaptive_updates = True
 
-    def __init__(self, hass, zone_name, mask):
-        super().__init__(hass, zone_name, mask)
+    def __init__(self, hass, zone_name, zone):
+        super().__init__(hass, zone_name, zone)
         self._attr_name = f"{zone_name} sun effective elevation"
         self._attr_unique_id = f"solar_mask_{zone_name}_sun_effective_elevation"
         self._attr_native_value = None
@@ -161,19 +149,15 @@ class EffectiveElevationSensor(_BaseSolarSensor):
 
 
 class _DailyCacheMixin:
-    """Mixin that recomputes daily windows once per day via executor."""
+    """Mixin that reads the zone's shared daily forecast."""
 
-    _last_computed_day: date | None = None
-    _daily_cache: dict
+    _hass: HomeAssistant
+    _zone: SolarMaskZone
 
-    async def _refresh_daily_cache(self):
+    async def _daily_forecast(self) -> DailyForecast:
         tz = _ha_timezone(self._hass)
         today = datetime.now(tz).date()
-        if today != self._last_computed_day:
-            self._daily_cache = await self._hass.async_add_executor_job(
-                self._mask.compute_daily_windows, today, tz
-            )
-            self._last_computed_day = today
+        return await self._zone.async_daily_forecast(today, tz)
 
 
 class SunStartSensor(_DailyCacheMixin, _BaseSolarSensor):
@@ -182,16 +166,15 @@ class SunStartSensor(_DailyCacheMixin, _BaseSolarSensor):
     _attr_icon = "mdi:weather-sunset-up"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
 
-    def __init__(self, hass, zone_name, mask):
-        _BaseSolarSensor.__init__(self, hass, zone_name, mask)
+    def __init__(self, hass, zone_name, zone):
+        _BaseSolarSensor.__init__(self, hass, zone_name, zone)
         self._attr_name = f"{zone_name} sun start"
         self._attr_unique_id = f"solar_mask_{zone_name}_sun_start"
         self._attr_native_value = None
-        self._daily_cache = {}
 
     async def _async_do_update(self):
-        await self._refresh_daily_cache()
-        self._attr_native_value = self._daily_cache.get("sun_start")
+        forecast = await self._daily_forecast()
+        self._attr_native_value = forecast["sun_start"]
 
 
 class SunEndSensor(_DailyCacheMixin, _BaseSolarSensor):
@@ -200,16 +183,15 @@ class SunEndSensor(_DailyCacheMixin, _BaseSolarSensor):
     _attr_icon = "mdi:weather-sunset-down"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
 
-    def __init__(self, hass, zone_name, mask):
-        _BaseSolarSensor.__init__(self, hass, zone_name, mask)
+    def __init__(self, hass, zone_name, zone):
+        _BaseSolarSensor.__init__(self, hass, zone_name, zone)
         self._attr_name = f"{zone_name} sun end"
         self._attr_unique_id = f"solar_mask_{zone_name}_sun_end"
         self._attr_native_value = None
-        self._daily_cache = {}
 
     async def _async_do_update(self):
-        await self._refresh_daily_cache()
-        self._attr_native_value = self._daily_cache.get("sun_end")
+        forecast = await self._daily_forecast()
+        self._attr_native_value = forecast["sun_end"]
 
 
 class SunDurationSensor(_DailyCacheMixin, _BaseSolarSensor):
@@ -219,20 +201,19 @@ class SunDurationSensor(_DailyCacheMixin, _BaseSolarSensor):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_icon = "mdi:sun-clock"
 
-    def __init__(self, hass, zone_name, mask):
-        _BaseSolarSensor.__init__(self, hass, zone_name, mask)
+    def __init__(self, hass, zone_name, zone):
+        _BaseSolarSensor.__init__(self, hass, zone_name, zone)
         self._attr_name = f"{zone_name} sun duration"
         self._attr_unique_id = f"solar_mask_{zone_name}_sun_duration"
         self._attr_native_value = 0
-        self._daily_cache = {}
 
     async def _async_do_update(self):
-        await self._refresh_daily_cache()
-        self._attr_native_value = self._daily_cache.get("duration_minutes", 0)
+        forecast = await self._daily_forecast()
+        self._attr_native_value = forecast["duration_minutes"]
         self._attr_extra_state_attributes = {
             "windows": [
                 {"start": w[0].strftime("%H:%M"), "end": w[1].strftime("%H:%M")}
-                for w in self._daily_cache.get("windows", [])
+                for w in forecast["windows"]
             ],
             "zone": self._zone_name,
         }
@@ -300,8 +281,8 @@ class SolarDiagramSensor(_BaseSolarSensor):
     _attr_icon = "mdi:chart-bell-curve"
     _attr_entity_registry_enabled_default = True
 
-    def __init__(self, hass, zone_name, mask):
-        super().__init__(hass, zone_name, mask)
+    def __init__(self, hass, zone_name, zone):
+        super().__init__(hass, zone_name, zone)
         self._attr_name = f"{zone_name} solar diagram"
         self._attr_unique_id = f"solar_mask_{zone_name}_solar_diagram"
         self._attr_native_value = "ok"

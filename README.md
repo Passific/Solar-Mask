@@ -257,7 +257,7 @@ Solar Mask uses a pure Python implementation of the **Spencer/Grena solar positi
 2. The mask file is interpolated at the current azimuth to get the **horizon elevation** at that direction
 3. **Effective elevation** = sun elevation − mask elevation. If positive, the zone is sunlit.
 
-Daily windows are sampled once per minute and detected transitions are refined to the second, respecting Home Assistant's time zone and daylight-saving transitions. Windows shorter than a minute can be missed. Computation runs in a background thread.
+Daily windows are sampled once per minute and detected transitions are refined to the second, respecting Home Assistant's time zone and daylight-saving transitions. Windows shorter than a minute can be missed. Each zone's sensors share one daily forecast, computed in a background thread using that zone's mask and coordinates.
 
 The sunlit and effective elevation sensors follow Home Assistant's sun-phase update intervals relative to the mask: every 2 minutes near the mask, every 4 minutes farther away, and every 8 or 20 minutes well below it. They also update at each detected visibility transition. Other sensors update every 5 minutes.
 

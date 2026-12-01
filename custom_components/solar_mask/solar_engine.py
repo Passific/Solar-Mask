@@ -26,8 +26,18 @@ import logging
 import math
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+from typing import TypedDict
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class DailyForecast(TypedDict):
+    """Daily visibility windows for one zone."""
+
+    sun_start: datetime | None
+    sun_end: datetime | None
+    duration_minutes: float
+    windows: list[tuple[datetime, datetime]]
 
 
 def _sun_position(lat: float, lon: float, dt: datetime) -> tuple[float, float]:
@@ -250,7 +260,7 @@ class SolarMask:
 
     def compute_daily_windows(
         self, day: date, local_timezone: tzinfo = timezone.utc
-    ) -> dict:
+    ) -> DailyForecast:
         """Compute sunlit windows for a full day (blocking, run via executor).
 
         Returns:

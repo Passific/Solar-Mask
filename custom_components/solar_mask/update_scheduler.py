@@ -10,7 +10,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
-from .solar_engine import SolarMask
+from .zone import SolarMaskZone
 
 
 def _update_interval(effective_elevation: float) -> timedelta:
@@ -30,11 +30,12 @@ class SolarMaskUpdateScheduler:
     def __init__(
         self,
         hass: HomeAssistant,
-        mask: SolarMask,
+        zone: SolarMaskZone,
         update: Callable[[], Awaitable[None]],
     ) -> None:
         self._hass = hass
-        self._mask = mask
+        self._zone = zone
+        self._mask = zone.mask
         self._update = update
         self._day: date | None = None
         self._timezone: ZoneInfo | None = None
@@ -59,9 +60,7 @@ class SolarMaskUpdateScheduler:
         day = now.astimezone(local_timezone).date()
         if day != self._day or local_timezone != self._timezone:
             forecast_started = now
-            forecast = await self._hass.async_add_executor_job(
-                self._mask.compute_daily_windows, day, local_timezone
-            )
+            forecast = await self._zone.async_daily_forecast(day, local_timezone)
             if self._stopped:
                 return
             self._transitions = sorted(

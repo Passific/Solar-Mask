@@ -18,6 +18,7 @@ import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.discovery import async_load_platform
 
 from .const import DOMAIN, CONF_ZONES, CONF_NAME, CONF_MASK_FILE, CONF_LATITUDE, CONF_LONGITUDE
+from .zone import async_create_zone
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ CONFIG_SCHEMA = vol.Schema({
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up a zone configured through the Home Assistant UI."""
+    entry.runtime_data = await async_create_zone(hass, entry.data)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -80,12 +82,15 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             )
             continue
 
-        hass.data[DOMAIN][name] = {
-            CONF_NAME: name,
-            CONF_MASK_FILE: mask_file,
-            CONF_LATITUDE: latitude,
-            CONF_LONGITUDE: longitude,
-        }
+        hass.data[DOMAIN][name] = await async_create_zone(
+            hass,
+            {
+                CONF_NAME: name,
+                CONF_MASK_FILE: mask_file,
+                CONF_LATITUDE: latitude,
+                CONF_LONGITUDE: longitude,
+            },
+        )
         _LOGGER.info("[solar_mask] Zone '%s' registered (mask: %s)", name, mask_file)
 
     if not hass.data[DOMAIN]:
