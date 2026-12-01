@@ -251,13 +251,15 @@ template:
 
 ## How it works
 
-Solar Mask uses a pure Python implementation of the **Spencer/Grena solar position algorithm** — the same family of algorithms used by professional PV simulation software. At each update (every 5 minutes by default):
+Solar Mask uses a pure Python implementation of the **Spencer/Grena solar position algorithm** — the same family of algorithms used by professional PV simulation software. At each position update:
 
 1. The sun's **azimuth and elevation** are computed for the current UTC time and the zone's coordinates
 2. The mask file is interpolated at the current azimuth to get the **horizon elevation** at that direction
 3. **Effective elevation** = sun elevation − mask elevation. If positive, the zone is sunlit.
 
-Daily windows (start, end, duration) are computed once per day at midnight by sampling the full 24-hour period in 5-minute steps — all in a background thread to comply with Home Assistant's async architecture.
+Daily windows are sampled once per minute and detected transitions are refined to the second, respecting Home Assistant's time zone and daylight-saving transitions. Windows shorter than a minute can be missed. Computation runs in a background thread.
+
+The sunlit and effective elevation sensors follow Home Assistant's sun-phase update intervals relative to the mask: every 2 minutes near the mask, every 4 minutes farther away, and every 8 or 20 minutes well below it. They also update at each detected visibility transition. Other sensors update every 5 minutes.
 
 ## License
 

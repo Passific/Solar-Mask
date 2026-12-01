@@ -35,6 +35,7 @@ from .const import (
 )
 from .device import solar_mask_device_info
 from .solar_engine import SolarMask
+from .update_scheduler import SolarMaskUpdateScheduler
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,17 +97,11 @@ def _to_key(label: str) -> str:
             .replace("û", "u").replace("à", "a"))
 
 
-def _utc_offset_hours(hass: HomeAssistant) -> float:
-    """Return current UTC offset in hours for HA timezone (no blocking I/O)."""
-    tz = _ha_timezone(hass)
-    now_local = datetime.now(tz)
-    return now_local.utcoffset().total_seconds() / 3600
-
-
 class _BaseSolarSensor(SensorEntity):
     """Base class for solar mask sensors."""
 
     _attr_should_poll = False
+    _adaptive_updates = False
 
     def __init__(self, hass: HomeAssistant, zone_name: str, mask: SolarMask):
         self._zone_name = zone_name
@@ -116,13 +111,20 @@ class _BaseSolarSensor(SensorEntity):
 
     async def async_added_to_hass(self):
         await self._async_do_update()
-        self.async_on_remove(
-            async_track_time_interval(
-                self.hass,
-                self._async_interval_update,
-                timedelta(minutes=UPDATE_INTERVAL),
+        if self._adaptive_updates:
+            scheduler = SolarMaskUpdateScheduler(
+                self.hass, self._mask, self._async_interval_update
             )
-        )
+            self.async_on_remove(scheduler.cancel)
+            await scheduler.async_start()
+        else:
+            self.async_on_remove(
+                async_track_time_interval(
+                    self.hass,
+                    self._async_interval_update,
+                    timedelta(minutes=UPDATE_INTERVAL),
+                )
+            )
 
     async def _async_interval_update(self, now=None):
         await self._async_do_update()
@@ -138,6 +140,7 @@ class EffectiveElevationSensor(_BaseSolarSensor):
     _attr_native_unit_of_measurement = DEGREE
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_icon = "mdi:weather-sunny"
+    _adaptive_updates = True
 
     def __init__(self, hass, zone_name, mask):
         super().__init__(hass, zone_name, mask)
@@ -164,11 +167,11 @@ class _DailyCacheMixin:
     _daily_cache: dict
 
     async def _refresh_daily_cache(self):
-        today = datetime.now().date()
+        tz = _ha_timezone(self._hass)
+        today = datetime.now(tz).date()
         if today != self._last_computed_day:
-            utc_off = _utc_offset_hours(self._hass)
             self._daily_cache = await self._hass.async_add_executor_job(
-                self._mask.compute_daily_windows, today, utc_off
+                self._mask.compute_daily_windows, today, tz
             )
             self._last_computed_day = today
 
@@ -188,12 +191,7 @@ class SunStartSensor(_DailyCacheMixin, _BaseSolarSensor):
 
     async def _async_do_update(self):
         await self._refresh_daily_cache()
-        start = self._daily_cache.get("sun_start")
-        if start:
-            tz = _ha_timezone(self._hass)
-            self._attr_native_value = start.replace(tzinfo=tz)
-        else:
-            self._attr_native_value = None
+        self._attr_native_value = self._daily_cache.get("sun_start")
 
 
 class SunEndSensor(_DailyCacheMixin, _BaseSolarSensor):
@@ -211,12 +209,7 @@ class SunEndSensor(_DailyCacheMixin, _BaseSolarSensor):
 
     async def _async_do_update(self):
         await self._refresh_daily_cache()
-        end = self._daily_cache.get("sun_end")
-        if end:
-            tz = _ha_timezone(self._hass)
-            self._attr_native_value = end.replace(tzinfo=tz)
-        else:
-            self._attr_native_value = None
+        self._attr_native_value = self._daily_cache.get("sun_end")
 
 
 class SunDurationSensor(_DailyCacheMixin, _BaseSolarSensor):

@@ -9,7 +9,7 @@ Per zone:
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -17,7 +17,6 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.event import async_track_time_interval
 
 from .const import (
     DOMAIN,
@@ -30,10 +29,10 @@ from .const import (
     ATTR_SUN_AZIMUTH,
     ATTR_SUN_ELEVATION,
     ATTR_MASK_ELEVATION,
-    UPDATE_INTERVAL,
 )
 from .device import solar_mask_device_info
 from .solar_engine import SolarMask
+from .update_scheduler import SolarMaskUpdateScheduler
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -93,13 +92,11 @@ class SolarMaskBinarySensor(BinarySensorEntity):
 
     async def async_added_to_hass(self):
         self._update()
-        self.async_on_remove(
-            async_track_time_interval(
-                self.hass,
-                self._async_interval_update,
-                timedelta(minutes=UPDATE_INTERVAL),
-            )
+        scheduler = SolarMaskUpdateScheduler(
+            self.hass, self._mask, self._async_interval_update
         )
+        self.async_on_remove(scheduler.cancel)
+        await scheduler.async_start()
 
     async def _async_interval_update(self, now=None):
         self._update()

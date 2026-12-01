@@ -24,7 +24,7 @@ import csv
 import io
 import logging
 import math
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
 _LOGGER = logging.getLogger(__name__)
@@ -236,43 +236,62 @@ class SolarMask:
         eff, _, _, _ = self.effective_elevation(dt)
         return eff > 0
 
-    def compute_daily_windows(self, day: date, utc_offset_hours: float = 0.0) -> dict:
+    def _find_transition(
+        self, start: datetime, end: datetime, start_lit: bool
+    ) -> datetime:
+        """Find the first second with the new visibility state."""
+        while (end - start).total_seconds() > 1:
+            midpoint = start + timedelta(seconds=int((end - start).total_seconds() // 2))
+            if self.is_sunlit(midpoint) == start_lit:
+                start = midpoint
+            else:
+                end = midpoint
+        return end
+
+    def compute_daily_windows(
+        self, day: date, local_timezone: tzinfo = timezone.utc
+    ) -> dict:
         """Compute sunlit windows for a full day (blocking, run via executor).
 
         Returns:
-            sun_start: local datetime of first sunlit moment, or None
-            sun_end:   local datetime of last sunlit moment, or None
+            sun_start: timezone-aware local datetime of first sunlit moment, or None
+            sun_end:   timezone-aware local datetime of last sunlit moment, or None
             duration_minutes: total sunlit minutes
-            windows: list of (start, end) local datetime tuples
+            windows: list of (start, end) timezone-aware local datetime tuples
         """
-        tz_offset = timedelta(hours=utc_offset_hours)
-        step_minutes = 5
-        samples: list[tuple[datetime, bool]] = []
+        utc_dt = datetime.combine(day, datetime.min.time(), local_timezone).astimezone(
+            timezone.utc
+        )
+        end_utc = datetime.combine(
+            day + timedelta(days=1), datetime.min.time(), local_timezone
+        ).astimezone(timezone.utc)
+        windows_utc: list[tuple[datetime, datetime]] = []
+        lit = self.is_sunlit(utc_dt)
+        window_start = utc_dt if lit else None
+        while utc_dt < end_utc:
+            next_utc = min(utc_dt + timedelta(minutes=1), end_utc)
+            next_lit = self.is_sunlit(next_utc)
+            if lit != next_lit:
+                transition = self._find_transition(utc_dt, next_utc, lit)
+                if next_lit and transition < end_utc:
+                    window_start = transition
+                elif window_start is not None:
+                    windows_utc.append((window_start, transition))
+                    window_start = None
+            utc_dt = next_utc
+            lit = next_lit
 
-        for minute in range(0, 24 * 60, step_minutes):
-            h, m = divmod(minute, 60)
-            local_naive = datetime(day.year, day.month, day.day, h, m)
-            utc_dt = datetime(day.year, day.month, day.day, h, m, tzinfo=timezone.utc) - tz_offset
-            eff, _, _, _ = self.effective_elevation(utc_dt)
-            samples.append((local_naive, eff > 0))
+        if window_start is not None:
+            windows_utc.append((window_start, end_utc))
 
-        windows: list[tuple[datetime, datetime]] = []
-        in_sun = False
-        window_start: datetime | None = None
-        duration = 0
-
-        for local_dt, lit in samples:
-            if lit and not in_sun:
-                window_start = local_dt
-                in_sun = True
-            elif not lit and in_sun:
-                windows.append((window_start, local_dt))  # type: ignore[arg-type]
-                in_sun = False
-            if lit:
-                duration += step_minutes
-
-        if in_sun and window_start:
-            windows.append((window_start, samples[-1][0]))
+        duration = round(
+            sum((end - start).total_seconds() for start, end in windows_utc) / 60,
+            2,
+        )
+        windows = [
+            (start.astimezone(local_timezone), end.astimezone(local_timezone))
+            for start, end in windows_utc
+        ]
 
         return {
             "sun_start": windows[0][0] if windows else None,
