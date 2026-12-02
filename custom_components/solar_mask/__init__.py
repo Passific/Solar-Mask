@@ -5,6 +5,7 @@ Provides sun-aware entities per named zone, each with its own horizon mask file.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 
@@ -51,16 +52,19 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up Solar Mask and register its dashboard card."""
+    card_path = Path(__file__).parent / "www" / "solar-mask-card.js"
+    card_content = await hass.async_add_executor_job(card_path.read_bytes)
+    card_version = hashlib.sha256(card_content).hexdigest()[:16]
     await hass.http.async_register_static_paths(
         [
             StaticPathConfig(
                 CARD_URL,
-                str(Path(__file__).parent / "www" / "solar-mask-card.js"),
+                str(card_path),
                 cache_headers=False,
             )
         ]
     )
-    add_extra_js_url(hass, CARD_URL)
+    add_extra_js_url(hass, f"{CARD_URL}?v={card_version}")
 
     if DOMAIN not in config:
         return True

@@ -547,4 +547,5 @@ window.customCards.push({
   type: 'solar-mask-card',
   name: 'Solar Mask Card',
   description: 'Sun paths over a horizon mask — solar_mask integration.',
+  preview: true,
 });
